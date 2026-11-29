@@ -50,6 +50,7 @@ class App:
         # far while you're still speaking, then once with the final text.
         self.preview_cb = None
         self._take = 0                 # bumps every recording; stale previews check it
+        self._typer = None             # live typing into the box (this take), if on
 
         self._stop_event = threading.Event()
         self._record_thread: Optional[threading.Thread] = None
@@ -167,6 +168,10 @@ class App:
         self._recording = True
         # tell other voice apps: pause — and remember which app we're dictating into
         self._active_app = self.integration.record_started()
+        self._typer = None
+        if self._preview_enabled() and self.live_typing_for(self._active_app):
+            from . import livetype
+            self._typer = livetype.new_typer()
         self._status("listening")
         if self._preview_enabled():
             threading.Thread(target=self._preview_loop, args=(self._take,),
@@ -197,7 +202,28 @@ class App:
         return (self.preview_cb is not None and bool(pv.get("enabled", True))
                 and getattr(self.engine, "name", "") == "local")
 
+    def live_typing_for(self, app_name) -> bool:
+        """Type words into the box as you speak (instead of the bubble)?"""
+        lt = self.cfg.get("live_type") or {}
+        if not lt.get("enabled"):
+            return False
+        skip = [str(a).lower() for a in (lt.get("skip_apps") or [])]
+        return not (app_name and str(app_name).lower() in skip)
+
+    def bubble_wanted(self) -> bool:
+        """False while this take is being typed straight into the box."""
+        return self._typer is None
+
     def _show_preview(self, text: str) -> None:
+        typer = self._typer
+        if typer is not None:
+            if self._recording:
+                try:
+                    typer.update(text)
+                except Exception as e:
+                    self._log(f"yap: live typing stopped ({e})", 1)
+                    typer.moved = True
+            return
         if self.preview_cb:
             try:
                 self.preview_cb(text)
@@ -218,6 +244,8 @@ class App:
         pv = self.cfg.get("preview") or {}
         interval = float(pv.get("interval", 0.15))
         window = float(pv.get("window_seconds", 25))   # Whisper sees 30 s at most
+        if getattr(self.engine, "backend", None):        # Parakeet: whole take, fast
+            window = max(window, float(self.recorder.max_seconds))
         sr = self.samplerate
         eff = config.profile_for(self.cfg, getattr(self, "_active_app", None))
         last_secs = 0.0
@@ -279,6 +307,25 @@ class App:
         if self.verbosity >= level:
             print(msg, file=sys.stderr, flush=True)
 
+    def _finish_live(self, text: str) -> str:
+        """Settle a live-typed take: retype only the tail that changed."""
+        typer, self._typer = self._typer, None
+        final = text
+        if final and self.injector.trailing_space and not final.endswith((" ", "\n")):
+            final += " "
+        try:
+            how = typer.finish(final)
+        except Exception as e:
+            self._log(f"yap: live typing failed at the end ({e}); text copied", 0)
+            how = "moved"
+        if how == "moved":
+            from .inject import clipboard_set
+            clipboard_set(text)
+            self._notify("You switched apps mid-sentence: the text is on your clipboard")
+        elif how == "done":
+            self._log(f"  ⌨ typed live, fixed {typer.fixed} characters at the end", 1)
+        return how
+
     def _finish(self):
         try:
             if self._record_thread is not None:
@@ -311,13 +358,17 @@ class App:
                                   + self.learner.casing_words())
             dt = time.time() - t0
             if not text:
+                if self._typer is not None and self._typer.typed:
+                    self._finish_live("")   # final heard nothing: take the live words back
                 self._log("… no speech detected — try speaking louder/closer", 1)
                 return
             self._log(f'✓ "{text}"', 1)
-            self._show_preview(text)   # the bubble settles on exactly what's pasted
             self._log(f"  ({secs:.1f}s audio, {dt:.1f}s transcribe)", 2)
-            self.injector.inject(text)
-            self._log("… injected at cursor", 2)
+            how = self._finish_live(text) if self._typer is not None else "inject"
+            if how == "inject":
+                self._show_preview(text)   # the bubble settles on exactly what's pasted
+                self.injector.inject(text)
+                self._log("… injected at cursor", 2)
             lag = time.monotonic() - getattr(self, "_released", time.monotonic())
             gpu = getattr(self.engine, "gpu_memory_gb", lambda: 0.0)()
             self._log(f"  ⏱ {secs:.1f}s of speech, pasted {lag:.2f}s after release "
@@ -339,6 +390,7 @@ class App:
 
                 traceback.print_exc()
         finally:
+            self._typer = None
             # resume other voice apps, reporting the same app we paused for
             self.integration.record_stopped(getattr(self, "_active_app", None))
             self._status("idle")

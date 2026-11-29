@@ -163,6 +163,9 @@ def run(cfg: dict[str, Any]) -> int:
             self.update_info = None
             self.update_item = rumps.MenuItem("Check for updates…",
                                                callback=self._update_action)
+            self.live_item = rumps.MenuItem("Type words into the box as I speak",
+                                            callback=self._toggle_live)
+            self.live_item.state = bool((cfg.get("live_type") or {}).get("enabled"))
             self.menu = [
                 self.status_item,
                 rumps.MenuItem(describe_mode(mode, combo)),
@@ -170,6 +173,8 @@ def run(cfg: dict[str, Any]) -> int:
                 rumps.MenuItem("Start / stop dictation", callback=self._toggle),
                 rumps.MenuItem("Learn from my last correction", callback=self._relearn),
                 rumps.MenuItem("Remember the copied word", callback=self._remember),
+                None,
+                self.live_item,
                 None,
                 rumps.MenuItem("Set up permissions…", callback=self._setup),
                 self.update_item,
@@ -269,6 +274,9 @@ def run(cfg: dict[str, Any]) -> int:
             if b is None:
                 return
             self._ui_state = state
+            if (state in ("listening", "transcribing") and self.app is not None
+                    and not self.app.bubble_wanted()):
+                return   # this take is typed straight into the box: no bubble
             if state == "listening":
                 # Ask the focused app where the cursor is OFF the main thread: this
                 # thread also runs the hotkey tap, and a slow app must never stall it.
@@ -312,6 +320,19 @@ def run(cfg: dict[str, Any]) -> int:
         def _toggle(self, _sender):
             if self.app is not None:
                 self.app.toggle()
+
+        def _toggle_live(self, sender):
+            """Bubble <-> words typed straight into the box. Saved, and applied
+            from the next dictation."""
+            on = not bool(sender.state)
+            saved = config.load()
+            saved.setdefault("live_type", {})["enabled"] = on
+            config.save(saved)
+            if self.app is not None:
+                self.app.cfg.setdefault("live_type", {})["enabled"] = on
+            sender.state = on
+            self._notify("Words will now be typed into the box as you speak" if on
+                         else "Back to showing words in the bubble")
 
         def _relearn(self, _sender):
             if self.app is None:

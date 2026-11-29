@@ -86,6 +86,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
     # As-you-speak bubble (menu-bar app, local engine only). Shows the words so
     # far while you hold the key; the final text is still pasted on release.
+    # Type the words straight into the box as you speak, instead of showing the
+    # bubble (macOS menu-bar app). Words appear once they've settled; on release
+    # only the last few that changed are corrected. Apps listed in skip_apps
+    # (by name, e.g. "Slack") keep the bubble.
+    "live_type": {"enabled": False, "skip_apps": []},
     "preview": {
         "enabled": True,
         "interval": 0.15,            # pause between refreshes (each decode ~0.5 s)

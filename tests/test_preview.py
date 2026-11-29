@@ -89,6 +89,7 @@ def _app(engine=None):
     app._take = 1
     app._recording = True
     app._active_app = None
+    app._typer = None
     shown = []
     app.preview_cb = shown.append
     return app, shown
