@@ -160,6 +160,12 @@ def run(cfg: dict[str, Any]) -> int:
             self.app: Optional[App] = None   # in-process engine (set once warm)
             self.tap = None                  # main-thread Quartz key tap
             self.status_item = rumps.MenuItem("Starting the dictation engine…")
+            self.update_info = None
+            self.update_item = rumps.MenuItem("Check for updates…",
+                                               callback=self._update_action)
+            self.live_item = rumps.MenuItem("Type words into the box as I speak",
+                                            callback=self._toggle_live)
+            self.live_item.state = bool((cfg.get("live_type") or {}).get("enabled"))
             self.menu = [
                 self.status_item,
                 rumps.MenuItem(describe_mode(mode, combo)),
@@ -167,14 +173,21 @@ def run(cfg: dict[str, Any]) -> int:
                 rumps.MenuItem("Start / stop dictation", callback=self._toggle),
                 rumps.MenuItem("Learn from my last correction", callback=self._relearn),
                 rumps.MenuItem("Remember the copied word", callback=self._remember),
+                rumps.MenuItem("Edit saved words…", callback=self._edit_words),
+                None,
+                self.live_item,
                 None,
                 rumps.MenuItem("Set up permissions…", callback=self._setup),
+                self.update_item,
                 rumps.MenuItem("Quit Yap", callback=self._quit),
             ]
             # Install the key tap NOW, on this (the main) thread — it's trusted the
             # moment the grants exist. Warm the heavy engine off the UI thread.
             self._install_tap()
             threading.Thread(target=self._boot, daemon=True).start()
+            # Keep installed apps from silently drifting several releases behind.
+            # This is a cached, once-a-day call to GitHub's public Releases API.
+            threading.Thread(target=self._check_update, daemon=True).start()
             # Ask for the mic AFTER the run loop is live and the app is frontmost
             # (a pre-run-loop request often never shows its dialog). One-shot.
             self._mic_timer = rumps.Timer(self._ask_mic, 1.2)
@@ -214,9 +227,10 @@ def run(cfg: dict[str, Any]) -> int:
                                      on_stop=self._hk_stop,
                                      on_relearn=self._hk_relearn)
             if not getattr(self.tap, "ok", False):
+                from .permissions import accessibility_system_name
                 self.status_item.title = (
-                    "Grant Yap Accessibility + Input Monitoring in System "
-                    "Settings, then reopen Yap")
+                    f"Grant Yap {accessibility_system_name()} + Input Monitoring "
+                    "in System Settings, then reopen Yap")
                 why = getattr(self.tap, "error", None)
                 if why:
                     print(f"yap: key tap not active: {why}", file=sys.stderr)
@@ -240,6 +254,9 @@ def run(cfg: dict[str, Any]) -> int:
                 app = App(cfg)
                 app.status_cb = lambda st: self._main(lambda: self._reflect(st))
                 app.notify_cb = lambda m: self._main(lambda: self._notify(m))
+                # As-you-speak bubble (built lazily on the main thread).
+                app.preview_cb = lambda t: self._main(lambda: self._preview(t))
+                self._bubble_on = app._preview_enabled()
                 # Warm the model + bring up the control socket, but NOT the pynput
                 # listener — the main-thread Quartz tap above owns key capture.
                 app.start_background(use_global_hotkey=False)
@@ -254,17 +271,104 @@ def run(cfg: dict[str, Any]) -> int:
 
         def _reflect(self, state):
             self.title = _GLYPH.get(state, _GLYPH["idle"])
+            b = self._get_bubble()
+            if b is None:
+                return
+            self._ui_state = state
+            # Live typing: the words go straight into the box, so the bubble
+            # shrinks to just the purple voice meter.
+            compact = self.app is not None and not self.app.bubble_wanted()
+            if state == "listening":
+                self._meter_start(b)
+            else:
+                self._meter_stop()
+            if state == "listening":
+                # Ask the focused app where the cursor is OFF the main thread: this
+                # thread also runs the hotkey tap, and a slow app must never stall it.
+                self._take_id = getattr(self, "_take_id", 0) + 1
+                take = self._take_id
+
+                def locate():
+                    import time
+                    from . import bubble as _bubble
+                    t0 = time.monotonic()
+                    anchor = _bubble.focus_anchor()
+                    ms = (time.monotonic() - t0) * 1000
+
+                    def show():
+                        if self._take_id == take and self._ui_state == "listening":
+                            b.listening(anchor, ms, compact=compact)
+                    self._main(show)
+                threading.Thread(target=locate, daemon=True).start()
+            elif state == "transcribing":
+                b.finishing()
+            else:  # idle: leave the pasted words up a moment, then go
+                b.hide(after=0.2 if getattr(b, "_compact", False) else 0.7)
+
+        # -- voice meter (main thread, ~30 updates a second) -----------------
+        def _meter_start(self, b):
+            self._meter_stop()
+
+            def tick(_t):
+                if self.app is not None:
+                    b.level(getattr(self.app.recorder, "level", 0.0))
+            self._meter_timer = rumps.Timer(tick, 1 / 30)
+            self._meter_timer.start()
+
+        def _meter_stop(self):
+            t = getattr(self, "_meter_timer", None)
+            if t is not None:
+                t.stop()
+                self._meter_timer = None
+
+        # -- live preview bubble (main thread) ------------------------------
+        def _get_bubble(self):
+            if not getattr(self, "_bubble_on", False):
+                return None
+            if getattr(self, "_bubble", None) is None:
+                from . import bubble
+                self._bubble = bubble.create()
+                if self._bubble is None:
+                    self._bubble_on = False
+            return self._bubble
+
+        def _preview(self, text):
+            b = self._get_bubble()
+            if b is not None:
+                b.text(text)
 
         # -- menu actions ----------------------------------------------------
         def _toggle(self, _sender):
             if self.app is not None:
                 self.app.toggle()
 
+        def _toggle_live(self, sender):
+            """Bubble <-> words typed straight into the box. Saved, and applied
+            from the next dictation."""
+            on = not bool(sender.state)
+            saved = config.load()
+            saved.setdefault("live_type", {})["enabled"] = on
+            config.save(saved)
+            if self.app is not None:
+                self.app.cfg.setdefault("live_type", {})["enabled"] = on
+            sender.state = on
+            self._notify("Words will now be typed into the box as you speak" if on
+                         else "Back to showing words in the bubble")
+
         def _relearn(self, _sender):
             if self.app is None:
                 self._notify("still starting the engine…")
                 return
             self.app.on_relearn()  # result is surfaced via notify_cb
+
+        def _edit_words(self, _sender):
+            if self.app is None:
+                self._notify("still starting the engine…")
+                return
+            try:
+                self.app.open_saved_words()
+            except Exception as e:
+                self._notify(f"Couldn't open saved words: {e}")
 
         def _remember(self, _sender):
             if self.app is None:
@@ -278,6 +382,51 @@ def run(cfg: dict[str, Any]) -> int:
             from . import first_run
             if first_run.run(print):
                 self._install_tap()          # re-arm the key tap now that we're trusted
+
+        # -- updates --------------------------------------------------------
+        def _check_update(self, *, force=False, open_when_available=False):
+            from . import update as _update
+
+            info = _update.check_for_update(force=force)
+
+            def done():
+                if info is None:
+                    self.update_item.title = "Check for updates…"
+                    if force:
+                        self._notify("Couldn't check for updates — you may be offline")
+                    return
+                if not info["available"]:
+                    self.update_info = None
+                    self.update_item.title = "Check for updates…"
+                    if force:
+                        self._notify(f"Yap {info['current']} is up to date")
+                    return
+
+                self.update_info = info
+                self.update_item.title = (
+                    f"Update available: {info['latest']} — download…")
+                if open_when_available:
+                    if not _update.apply(info):
+                        self._notify("Couldn't open the download page")
+                else:
+                    self._notify(
+                        f"Yap {info['latest']} is available — open the Yap menu to download")
+
+            self._main(done)
+
+        def _update_action(self, _sender):
+            if self.update_info and self.update_info.get("available"):
+                from . import update as _update
+                if not _update.apply(self.update_info):
+                    self._notify("Couldn't open the download page")
+                return
+
+            self.update_item.title = "Checking for updates…"
+            threading.Thread(
+                target=self._check_update,
+                kwargs={"force": True, "open_when_available": True},
+                daemon=True,
+            ).start()
 
         def _notify(self, msg):
             self.status_item.title = msg

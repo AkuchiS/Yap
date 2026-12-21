@@ -33,7 +33,7 @@ What you get:
 
 Grab it for your platform — macOS is a signed, notarized app; Windows & Linux install in one line (see [Install](#install)):
 
-| [![macOS](https://img.shields.io/badge/macOS-download_.dmg-000000?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/AkuchiS/Yap/releases/latest) | [![Windows](https://img.shields.io/badge/Windows-install-0078D6?style=for-the-badge&logo=windows&logoColor=white)](#install) | [![Linux](https://img.shields.io/badge/Linux-install-FCC624?style=for-the-badge&logo=linux&logoColor=black)](#install) |
+| [![macOS](https://img.shields.io/badge/macOS-download_.zip-000000?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/AkuchiS/Yap/releases/latest) | [![Windows](https://img.shields.io/badge/Windows-install-0078D6?style=for-the-badge&logo=windows&logoColor=white)](#install) | [![Linux](https://img.shields.io/badge/Linux-install-FCC624?style=for-the-badge&logo=linux&logoColor=black)](#install) |
 |:---:|:---:|:---:|
 
 > **macOS:** signed & notarized — just open it (no right-click dance). On first launch, **Allow** the Microphone, Accessibility, and Input Monitoring prompts; after allowing Accessibility, **quit and reopen Yap once** so the hotkey activates. Then hold your hotkey and talk. Comfortable with a terminal? See [Install](#install) below.
@@ -326,8 +326,24 @@ Engines:
 
 | `engine` | What runs | Cost | Privacy |
 |---|---|---|---|
-| `local` *(default)* | faster-whisper on your CPU/GPU | free | audio never leaves the machine |
+| `local` *(default)* | Parakeet or faster-whisper on your machine (see below) | free | audio never leaves the machine |
 | `cloud` | any OpenAI-compatible `/audio/transcriptions` | your key | audio sent to that endpoint |
+
+Which on-device model `local` runs (`local.backend`):
+
+| Machine | `auto` *(default)* picks | Why |
+|---|---|---|
+| Apple Silicon Mac (M1 and later) | **Parakeet** on the GPU (MLX) | ~7× faster: 22 s of speech in ~0.3 s vs ~1.8 s (M5 Max) |
+| Intel Mac, Windows, Linux | **Whisper** (faster-whisper; CUDA if you have an NVIDIA GPU) | Parakeet on a CPU is only a little faster than Whisper there |
+
+Parakeet works on every OS. To try it on Windows, Linux or an Intel Mac:
+`pip install "yap-dictation[parakeet]"`, then
+`yap config set local.backend '"parakeet"'` (runs on the CPU via ONNX).
+Force the original engine anywhere with `yap config set local.backend '"whisper"'`.
+If Parakeet can't load (for example, offline on first run, before its one-off
+download: about 2.5 GB on a Mac, 1.2 GB for the ONNX build), Yap falls back to
+Whisper automatically. Parakeet ignores the Whisper vocabulary prompt; your
+vocabulary still fixes spelling and casing after recognition.
 
 Local model sizes (set `local.model`): `auto` *(default — adapts to your
 machine)*, `tiny.en`, `base.en`, `small`, `medium`, `large-v3`. Bigger = more
@@ -342,7 +358,7 @@ app bundles its own interpreter + the Whisper stack.
 ```bash
 yap icon ~/Downloads/yap-icon.png        # (optional) your icon first
 
-# macOS  → ~/Applications/yap.app
+# macOS  → dist/Yap.app (local candidate; installed app stays intact)
 ./packaging/build_macos.sh
 
 # Linux  → dist/yap/  (sudo apt install libportaudio2 for the mic)
@@ -356,6 +372,8 @@ Tips: set `YAP_BUILD_PY=python3.12` to freeze with a specific (mature) Python;
 `YAP_MENUBAR_ONLY=1` hides the macOS Dock icon. After building on macOS, open the
 app and grant **yap** Microphone + Accessibility + Input Monitoring — now shown
 under the yap name and icon. Verify any build with `yap selftest`.
+For a distributable macOS app, use the Developer ID signing and notarization
+workflow in [RELEASE.md](RELEASE.md).
 
 ### Quick wrapper app (no freeze)
 
@@ -364,10 +382,10 @@ If you just want a Dock launcher fast and don't mind that permissions show under
 calls your installed yap. Good for personal use; the frozen build above is the
 one to ship.
 
-## Run it in the background (recommended)
+## Run the CLI in the background
 
-The simplest way to *just use it* — no terminal window, no menu-bar app — is a
-login agent:
+If you installed the command-line version instead of the signed macOS app, a
+login agent can run it without a terminal window:
 
 ```bash
 yap autostart          # runs yap in the background now + at every login
@@ -377,33 +395,37 @@ yap autostart --off    # turn it back off
 Then hold your hotkey and dictate, forever. (First time, grant the Python it
 points at **Input Monitoring + Accessibility** once — see below.)
 
-> **macOS note:** on macOS 26 use `yap autostart`, **not** the menu-bar `yap app`.
-> A desktop app event loop makes the keyboard library touch macOS's text-input
-> API from the wrong thread and the OS kills it; the headless background agent
-> doesn't, so it's the stable path until the signed app ships.
+> **macOS note:** the signed `Yap.app` download is the recommended route on
+> macOS 26. It uses an in-process, main-thread Quartz key tap and keeps all three
+> permission grants attached to the signed app. Use `yap autostart` only for a
+> command-line installation.
 
 **Other platforms:** `yap autostart` also sets up a systemd **user** service on
 Linux. Windows: add a shortcut to `yap run` in the Startup folder.
 
 ## macOS permissions (read this if the hotkey "does nothing")
 
-yap needs two macOS permissions: **Input Monitoring** (to see your hotkey) and
-**Accessibility** (to type at your cursor). macOS doesn't always prompt — so the
-reliable way is to add yap **by hand**:
+yap needs three macOS permissions: **Microphone** (to hear you), **Input
+Monitoring** (to see your hotkey), and **Accessibility** (to type at your
+cursor). The current app opens a guided setup on first launch. If a permission
+still shows as missing, add yap **by hand**:
 
-1. System Settings → Privacy & Security → **Input Monitoring** → click **`+`** →
+On macOS 27, **Accessibility** is shown as **Device Control and Data Access**.
+
+1. In System Settings → Privacy & Security → **Microphone**, turn **Yap** on.
+2. Go to **Input Monitoring** → click **`+`** →
    press **⌘⇧G**, enter `/Applications/Yap.app`, **Add**, toggle it **on**.
-2. Do the same under **Accessibility**.
-3. **Quit yap fully and reopen it** — grants only take effect on relaunch.
+3. Do the same under **Device Control and Data Access** on macOS 27, or
+   **Accessibility** on earlier macOS releases.
+4. **Quit Yap fully and reopen it** — grants only take effect on relaunch.
 
 Running the CLI (`yap run`) from a terminal instead of the app? Grant **your
 terminal app** those two permissions rather than Yap.app.
 
-**Rebuilt the app and it stopped working?** An unsigned app's identity changes
-every build, so old grants go stale and show "on" but don't apply. Reset and
-re-add: `tccutil reset All com.yap.dictation`, then repeat the steps above. (A
-single downloaded build doesn't have this problem — it's only an issue when you
-rebuild repeatedly.)
+**Locally rebuilt the app and it stopped working?** An ad-hoc build's identity
+changes, so old grants can go stale and show "on" but not apply. Reset and
+re-add: `tccutil reset All com.yap.dictation`, then repeat the steps above. The
+Developer-ID signed release download keeps a stable identity across updates.
 
 ## Privacy
 

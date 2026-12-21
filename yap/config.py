@@ -25,6 +25,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # "cloud"  -> OpenAI-compatible /audio/transcriptions endpoint (BYOK)
     "engine": "local",
     "local": {
+        # Which on-device model: "auto" = Parakeet on Apple Silicon Macs (runs on
+        # the GPU, ~7x faster than Whisper), Whisper on everything else.
+        # "parakeet" forces Parakeet (CPU via ONNX off Apple Silicon); "whisper"
+        # forces the original engine. The settings below are Whisper's.
+        "backend": "auto",
         # "auto" picks a model to match your machine (tiny/base on old hardware,
         # small on modern). Or pin one: tiny.en|base.en|small|medium|large-v3 …
         "model": "auto",
@@ -32,6 +37,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "compute_type": "auto",      # auto | int8 | int8_float16 | float16 | float32
         "language": None,            # None = auto-detect; or "en", "es", ...
         "beam_size": 1,
+        "cpu_threads": "auto",       # auto = min(8, cores-1); CTranslate2's own default is 4
     },
     "cloud": {
         # Groq is a great default: OpenAI-compatible, very fast, generous free tier.
@@ -77,6 +83,18 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "method": "paste",           # "paste" (clipboard + Ctrl/Cmd+V) | "type"
         "restore_clipboard": True,   # put your old clipboard back after pasting
         "trailing_space": True,      # append a space so words don't run together
+    },
+    # As-you-speak bubble (menu-bar app, local engine only). Shows the words so
+    # far while you hold the key; the final text is still pasted on release.
+    # Type the words straight into the box as you speak, instead of showing the
+    # bubble (macOS menu-bar app). Words appear once they've settled; on release
+    # only the last few that changed are corrected. Apps listed in skip_apps
+    # (by name, e.g. "Slack") keep the bubble.
+    "live_type": {"enabled": False, "skip_apps": []},
+    "preview": {
+        "enabled": True,
+        "interval": 0.15,            # pause between refreshes (each decode ~0.5 s)
+        "window_seconds": 25,        # long takes preview only the latest 25 s
     },
     "audio": {
         "samplerate": 16000,         # target rate for the recognizer (Whisper wants 16k)

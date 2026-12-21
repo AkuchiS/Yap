@@ -89,6 +89,9 @@ def _safe(fn: Optional[Callable[[], None]]) -> None:
         pass
 
 
+_OWN_EVENT_TAG = 0x59415021   # matches yap.livetype.EVENT_TAG
+
+
 class _Hotkeys:
     """Pure press/release state machine — no Quartz, so it's unit-testable.
 
@@ -171,6 +174,9 @@ class MacTap:
                 if self._tap is not None:  # the OS paused us — turn it back on
                     Quartz.CGEventTapEnable(self._tap, True)
                 return event
+            if Quartz.CGEventGetIntegerValueField(
+                    event, Quartz.kCGEventSourceUserData) == _OWN_EVENT_TAG:
+                return event   # words Yap itself is typing: never hotkey input
             vk = int(Quartz.CGEventGetIntegerValueField(
                 event, Quartz.kCGKeyboardEventKeycode))
             if etype == Quartz.kCGEventFlagsChanged:
@@ -205,8 +211,10 @@ class MacTap:
             mask, self._cb, None)
         if not tap:
             # CGEventTapCreate returns NULL when the process lacks the grant.
+            from .permissions import accessibility_system_name
             self.error = ("couldn't create the keyboard tap — grant Yap "
-                          "Accessibility AND Input Monitoring, then reopen Yap")
+                          f"{accessibility_system_name()} AND Input Monitoring, "
+                          "then reopen Yap")
             return self
         self._tap = tap
         self._source = Quartz.CFMachPortCreateRunLoopSource(None, tap, 0)
