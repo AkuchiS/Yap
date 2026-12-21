@@ -87,6 +87,7 @@ class Recorder:
         # recording thread appends; snapshot() reads a copy from another thread.
         self._live: list = []
         self._live_sr = self.target_sr
+        self.level = 0.0   # loudness of the latest audio block (RMS), for the meter
 
     def live_seconds(self) -> float:
         """Length of the take in progress, in seconds."""
@@ -95,6 +96,7 @@ class Recorder:
     def reset_live(self) -> None:
         """Forget the previous take so the preview never shows stale audio."""
         self._live = []
+        self.level = 0.0
 
     def _resolve_device(self):
         return resolve_device(self.device)
@@ -152,6 +154,10 @@ class Recorder:
             if status:
                 print(f"yap: audio status: {status}", file=sys.stderr)
             q.put(indata.copy())
+            try:
+                self.level = float(np.sqrt(np.mean(np.square(indata))))
+            except Exception:
+                pass
 
         chunks: list[np.ndarray] = []
         self._live, self._live_sr = chunks, capture_sr   # shared with snapshot()

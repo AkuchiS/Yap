@@ -173,6 +173,7 @@ def run(cfg: dict[str, Any]) -> int:
                 rumps.MenuItem("Start / stop dictation", callback=self._toggle),
                 rumps.MenuItem("Learn from my last correction", callback=self._relearn),
                 rumps.MenuItem("Remember the copied word", callback=self._remember),
+                rumps.MenuItem("Edit saved words…", callback=self._edit_words),
                 None,
                 self.live_item,
                 None,
@@ -274,9 +275,13 @@ def run(cfg: dict[str, Any]) -> int:
             if b is None:
                 return
             self._ui_state = state
-            if (state in ("listening", "transcribing") and self.app is not None
-                    and not self.app.bubble_wanted()):
-                return   # this take is typed straight into the box: no bubble
+            # Live typing: the words go straight into the box, so the bubble
+            # shrinks to just the purple voice meter.
+            compact = self.app is not None and not self.app.bubble_wanted()
+            if state == "listening":
+                self._meter_start(b)
+            else:
+                self._meter_stop()
             if state == "listening":
                 # Ask the focused app where the cursor is OFF the main thread: this
                 # thread also runs the hotkey tap, and a slow app must never stall it.
@@ -292,13 +297,29 @@ def run(cfg: dict[str, Any]) -> int:
 
                     def show():
                         if self._take_id == take and self._ui_state == "listening":
-                            b.listening(anchor, ms)
+                            b.listening(anchor, ms, compact=compact)
                     self._main(show)
                 threading.Thread(target=locate, daemon=True).start()
             elif state == "transcribing":
                 b.finishing()
             else:  # idle: leave the pasted words up a moment, then go
-                b.hide(after=0.7)
+                b.hide(after=0.2 if getattr(b, "_compact", False) else 0.7)
+
+        # -- voice meter (main thread, ~30 updates a second) -----------------
+        def _meter_start(self, b):
+            self._meter_stop()
+
+            def tick(_t):
+                if self.app is not None:
+                    b.level(getattr(self.app.recorder, "level", 0.0))
+            self._meter_timer = rumps.Timer(tick, 1 / 30)
+            self._meter_timer.start()
+
+        def _meter_stop(self):
+            t = getattr(self, "_meter_timer", None)
+            if t is not None:
+                t.stop()
+                self._meter_timer = None
 
         # -- live preview bubble (main thread) ------------------------------
         def _get_bubble(self):
@@ -339,6 +360,15 @@ def run(cfg: dict[str, Any]) -> int:
                 self._notify("still starting the engine…")
                 return
             self.app.on_relearn()  # result is surfaced via notify_cb
+
+        def _edit_words(self, _sender):
+            if self.app is None:
+                self._notify("still starting the engine…")
+                return
+            try:
+                self.app.open_saved_words()
+            except Exception as e:
+                self._notify(f"Couldn't open saved words: {e}")
 
         def _remember(self, _sender):
             if self.app is None:

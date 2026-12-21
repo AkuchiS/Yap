@@ -122,3 +122,19 @@ def test_key_release_without_a_started_recording_does_nothing():
         threading.Thread = orig
     assert started == []
     assert not app._stop_event.is_set()
+
+
+def test_unrelated_clipboard_never_becomes_a_fix():
+    # Real bug: "if" was saved as a fix for "Pi now goes through FreeLLMAPI on",
+    # so every "if" you said was replaced by that phrase.
+    assert diff_corrections("I think if we go now",
+                            "Pi now goes through FreeLLMAPI on") == ({}, [])
+    assert diff_corrections("send an email for jazz please today",
+                            "send an Jaz today") == ({}, [])
+
+
+def test_common_words_are_never_rewritten_globally():
+    fixes, _ = diff_corrections("if we go there", "of we go their")
+    assert fixes == {}
+    fixes, _ = diff_corrections("ask the guitar player", "ask the GitHub player")
+    assert fixes == {"guitar": "GitHub"}           # genuine sound-alike still learned

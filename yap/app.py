@@ -122,6 +122,79 @@ class App:
             pass
         return self._said("Learned: " + ", ".join(list(fixes.values()) + casings))
 
+    # ---- "Edit saved words…" ------------------------------------------------
+    def saved_words_path(self):
+        from .wordsfile import FILE_NAME
+        return config.config_dir() / FILE_NAME
+
+    def open_saved_words(self) -> str:
+        """Write the editable words file and open it in TextEdit."""
+        import subprocess
+        from . import wordsfile
+
+        cfg = config.load()
+        path = self.saved_words_path()
+        path.write_text(wordsfile.render(cfg.get("vocabulary", []),
+                                         cfg.get("replacements", {}),
+                                         self.learner.words()), encoding="utf-8")
+        self._words_mtime = path.stat().st_mtime
+        self._watch_saved_words()
+        if sys.platform == "darwin":
+            subprocess.Popen(["open", "-e", str(path)])
+        return str(path)
+
+    def _watch_saved_words(self) -> None:
+        if getattr(self, "_words_watcher", None):
+            return
+
+        def loop():
+            while True:
+                time.sleep(1.0)
+                try:
+                    m = self.saved_words_path().stat().st_mtime
+                except OSError:
+                    continue
+                if m != getattr(self, "_words_mtime", None):
+                    self._words_mtime = m
+                    try:
+                        self._self_note(self.apply_saved_words())
+                    except Exception as e:
+                        self._log(f"yap: couldn't read saved words ({e})", 0)
+
+        self._words_watcher = threading.Thread(target=loop, daemon=True)
+        self._words_watcher.start()
+
+    def _self_note(self, msg: str) -> None:
+        if msg:
+            self._notify(msg)
+
+    def apply_saved_words(self) -> str:
+        """Read the edited file back into Yap's settings (no restart)."""
+        from . import wordsfile
+
+        vocab, fixes, learned = wordsfile.parse(
+            self.saved_words_path().read_text(encoding="utf-8"))
+        cfg = config.load()
+        before_learned = self.learner.words()
+        keep = {w.lower() for w in learned} | {w.lower() for w in vocab}
+        dropped = [w for w in before_learned if w.lower() not in keep]
+        cfg["vocabulary"] = vocab
+        cfg["replacements"] = fixes
+        if dropped:
+            lc = cfg.setdefault("learning", {})
+            never = lc.setdefault("never_learn", [])
+            for w in dropped:
+                if w.lower() not in {n.lower() for n in never}:
+                    never.append(w)
+        config.save(cfg)
+        self.cfg = cfg
+        self.learner.refresh(cfg)
+        for w in dropped:
+            self.learner.forget(w)
+        self._refresh_prompt()
+        return (f"Saved words updated: {len(vocab)} words, {len(fixes)} fixes"
+                + (f", forgot {len(dropped)}" if dropped else ""))
+
     def on_remember(self) -> str:
         """Foolproof: take whatever's on the clipboard and add it to the vocabulary
         outright (no diffing, no last-dictation needed). One copied word = one saved term."""

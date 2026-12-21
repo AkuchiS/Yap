@@ -32,6 +32,24 @@ _BLEND_BEHIND_WINDOW = 0
 _STATE_ACTIVE = 1
 _WORD_WRAP = 0
 
+# Voice meter: purple bars that move with your voice, so you can see Yap is
+# hearing you without looking at the text box.
+_BARS = 14
+_BAR_W, _BAR_GAP = 3.0, 2.0
+_METER_W = _BARS * _BAR_W + (_BARS - 1) * _BAR_GAP
+_METER_GAP = 10        # between the meter and the words
+_COMPACT_H = 36
+
+
+def meter_height(rms: float, full: float) -> float:
+    """Bar height for one audio block: a decibel scale from about -55 dB
+    (room hush) to -10 dB (speaking up), never below a 3-point stub."""
+    import math
+
+    db = 20.0 * math.log10(max(rms, 1e-7))
+    norm = min(1.0, max(0.0, (db + 55.0) / 45.0))
+    return max(3.0, norm * full)
+
 
 def tail_text(text: str, limit: int = _MAX_CHARS) -> str:
     """Keep the most recent words of a long take, cut on a word boundary."""
@@ -280,12 +298,30 @@ class Bubble:
         label.setPreferredMaxLayoutWidth_(_MAX_WIDTH - 2 * _PAD_X)
         bg.addSubview_(label)
 
+        from AppKit import NSView
+        from Quartz import CALayer
+
+        meter = NSView.alloc().initWithFrame_(NSMakeRect(0, 0, _METER_W, 24))
+        meter.setWantsLayer_(True)
+        purple = NSColor.systemPurpleColor().CGColor()
+        self._bars = []
+        for i in range(_BARS):
+            bar = CALayer.layer()
+            bar.setBackgroundColor_(purple)
+            bar.setCornerRadius_(_BAR_W / 2)
+            meter.layer().addSublayer_(bar)
+            self._bars.append(bar)
+        bg.addSubview_(meter)
+        self._meter = meter
+        self._levels = [0.0] * _BARS
+        self._compact = False
+
         self._panel, self._bg, self._label = panel, bg, label
         self._hide_token = 0
         self._anchor = (None, None)   # where you're typing, fixed for the take
 
     # -- public (main thread only) ------------------------------------------
-    def listening(self, anchor=None, ms: float = 0.0) -> None:
+    def listening(self, anchor=None, ms: float = 0.0, compact: bool = False) -> None:
         """Key just went down: show a quiet placeholder where you're typing.
         `anchor` is focus_anchor()'s result, looked up off the main thread."""
         kind, rect, note = anchor or (None, None, "not looked up")
@@ -296,7 +332,15 @@ class Bubble:
         import sys
         extra = f" ({note})" if note else ""
         print(f"yap: bubble placed by {label} in {ms:.0f} ms{extra}", file=sys.stderr)
-        self._set("Listening…", muted=True)
+        self._compact = compact          # live typing: the words are in the box
+        self._levels = [0.0] * _BARS
+        self._label.setHidden_(compact)
+        self._set("" if compact else "Listening…", muted=True)
+
+    def level(self, rms: float) -> None:
+        """Push the latest loudness; the bars scroll right to left."""
+        self._levels = self._levels[1:] + [rms]
+        self._draw_meter()
 
     def text(self, words: str) -> None:
         words = tail_text(words)
@@ -307,6 +351,7 @@ class Bubble:
         """Key released: dim the preview while the final pass runs."""
         self._hide_token += 1
         self._label.setAlphaValue_(0.6)
+        self._meter.setAlphaValue_(0.4)
 
     def hide(self, after: float = 0.0) -> None:
         self._hide_token += 1
@@ -331,9 +376,14 @@ class Bubble:
         self._label.setTextColor_(NSColor.secondaryLabelColor() if muted
                                   else NSColor.labelColor())
         self._label.setAlphaValue_(1.0)
-        fit = self._label.sizeThatFits_(NSMakeSize(_MAX_WIDTH - 2 * _PAD_X, 10000))
-        w = min(_MAX_WIDTH, max(160.0, fit.width + 2 * _PAD_X))
-        h = fit.height + 2 * _PAD_Y
+        self._meter.setAlphaValue_(1.0)
+        if self._compact:
+            w, h, fit = _METER_W + 2 * 14, float(_COMPACT_H), None
+        else:
+            text_w = _MAX_WIDTH - 2 * _PAD_X - _METER_W - _METER_GAP
+            fit = self._label.sizeThatFits_(NSMakeSize(text_w, 10000))
+            w = min(_MAX_WIDTH, max(200.0, fit.width + 2 * _PAD_X + _METER_W + _METER_GAP))
+            h = max(fit.height + 2 * _PAD_Y, float(_COMPACT_H))
         self._layout(w, h, fit)
         self._panel.orderFrontRegardless()
 
@@ -346,7 +396,23 @@ class Bubble:
         x, y = place(self._anchor[0], self._anchor[1], w, h, screens, (m.x, m.y))
         self._panel.setFrame_display_(NSMakeRect(x, y, w, h), True)
         self._bg.setFrame_(NSMakeRect(0, 0, w, h))
-        self._label.setFrame_(NSMakeRect(_PAD_X, _PAD_Y, w - 2 * _PAD_X, fit.height))
+        mx = 14 if self._compact else _PAD_X
+        self._meter.setFrame_(NSMakeRect(mx, (h - 24) / 2, _METER_W, 24))
+        if fit is not None:
+            lx = _PAD_X + _METER_W + _METER_GAP
+            self._label.setFrame_(NSMakeRect(lx, (h - fit.height) / 2,
+                                             w - lx - _PAD_X, fit.height))
+        self._draw_meter()
+
+    def _draw_meter(self) -> None:
+        from Quartz import CATransaction
+
+        CATransaction.begin()
+        CATransaction.setDisableActions_(True)   # snap, don't animate each tick
+        for i, (bar, rms) in enumerate(zip(self._bars, self._levels)):
+            bh = meter_height(rms, 24.0)
+            bar.setFrame_(((i * (_BAR_W + _BAR_GAP), (24.0 - bh) / 2), (_BAR_W, bh)))
+        CATransaction.commit()
 
 
 def create() -> Optional[Bubble]:
