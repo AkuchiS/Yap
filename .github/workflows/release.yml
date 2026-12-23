@@ -22,10 +22,10 @@ jobs:
         # pillow (tray._state_image) and pyperclip (inject) are lazy-imported extras;
         # without them the suite dies on ModuleNotFoundError rather than a real failure.
         run: python -m pip install -U pip && pip install -e ".[icons,clipboard]"
-      - name: Run the offline test suite
-        run: |
-          set -euo pipefail
-          for t in tests/test_*.py; do echo "── $t"; python "$t"; done
+      - name: Install pytest
+        run: python -m pip install pytest
+      - name: Run the full test suite
+        run: python -m pytest -q
 
   macos:
     runs-on: macos-latest
